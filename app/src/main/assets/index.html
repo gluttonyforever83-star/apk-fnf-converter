@@ -55,6 +55,8 @@
   <label class="drop" id="drop" for="file" style="display:block;color:#fff;margin:0">📁 Выбрать ZIP с модом</label>
   <input type="file" id="file" style="position:absolute;left:-9999px;width:1px;height:1px;opacity:0">
   <div class="hint" id="fileInfo">Файл не выбран</div>
+  <label>…или прямая ссылка на ZIP (если выбор файла не работает)</label>
+  <input type="text" id="url" placeholder="https://gamebanana.com/dl/..." autocapitalize="off" autocomplete="off">
 
   <label>Профиль</label>
   <div class="row" id="profiles">
@@ -108,7 +110,8 @@ $('profiles').onclick = e => {
   profile = c.dataset.p;
   document.querySelectorAll('.chip').forEach(x => x.classList.toggle('on', x === c));
 };
-function refresh() { $('go').disabled = !(file && store.get('repo') && store.get('token')); }
+$('url').oninput = () => refresh();
+function refresh() { $('go').disabled = !((file || $('url').value.trim()) && store.get('repo') && store.get('token')); }
 refresh();
 
 // ---------- вспомогательное ----------
@@ -159,20 +162,25 @@ $('go').onclick = async () => {
     branch = info.default_branch;
     log(`✓ репозиторий найден, ветка ${branch}`);
 
-    setStatus('Загружаю мод в GitHub…', 10);
-    const b64 = await toBase64(file);
-    const up = await (await gh(`/repos/${repo}/contents/input/${zipName}`, {
-      method: 'PUT',
-      body: JSON.stringify({ message: 'upload ' + zipName, content: b64, branch })
-    })).json();
-    inputSha = up.content.sha;
-    log(`✓ загружено (${(file.size / 1048576).toFixed(1)} МБ)`);
+    const modUrl = file ? '' : $('url').value.trim();
+    if (file) {
+      setStatus('Загружаю мод в GitHub…', 10);
+      const b64 = await toBase64(file);
+      const up = await (await gh(`/repos/${repo}/contents/input/${zipName}`, {
+        method: 'PUT',
+        body: JSON.stringify({ message: 'upload ' + zipName, content: b64, branch })
+      })).json();
+      inputSha = up.content.sha;
+      log(`✓ загружено (${(file.size / 1048576).toFixed(1)} МБ)`);
+    } else {
+      log('✓ мод будет скачан сервером по ссылке');
+    }
 
     setStatus('Запускаю конвертацию…', 25);
     const t0 = Date.now();
     await gh(`/repos/${repo}/actions/workflows/convert.yml/dispatches`, {
       method: 'POST',
-      body: JSON.stringify({ ref: branch, inputs: { zip_name: zipName, profile } })
+      body: JSON.stringify({ ref: branch, inputs: { zip_name: zipName, profile, mod_url: modUrl } })
     });
     log('✓ workflow запущен');
 
@@ -207,20 +215,31 @@ $('go').onclick = async () => {
     const zr = await gh(`/repos/${repo}/contents/results/${stem}.zip?ref=results`, raw);
     const blob = await zr.blob();
 
-    const url = URL.createObjectURL(blob);
-    const name = (file.name.replace(/\.zip$/i, '') || 'mod') + '_vslice.zip';
-    const a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+    const name = (file ? file.name.replace(/\.zip$/i, '') : 'mod') + '_vslice.zip';
+    let savedMsg = '';
+    if (window.AndroidFileSaver) {
+      // внутри APK: пишем файл в «Загрузки» кусками
+      const S = window.AndroidFileSaver;
+      if (!S.begin(name)) throw new Error('Не удалось создать файл в Загрузках');
+      const step = 3 * 256 * 1024;
+      for (let o = 0; o < blob.size; o += step) {
+        if (!S.chunk(await toBase64(blob.slice(o, o + step)))) throw new Error('Ошибка записи файла');
+      }
+      savedMsg = `Сохранено: ${S.end()}`;
+    } else {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+      savedMsg = `<a href="${url}" download="${name}"><button class="sec">⬇️ Скачать ${name}</button></a>`;
+    }
 
     setStatus('Готово ✅', 100);
     $('status').className = 'ok';
     $('result').innerHTML =
-      `<div class="ok">Результат: ${(blob.size / 1048576).toFixed(1)} МБ</div>` +
-      `<div class="hint">Если скачивание не началось, нажми кнопку ниже.</div>` +
-      `<p><a href="${url}" download="${name}"><button class="sec">⬇️ Скачать ${name}</button></a></p>` +
+      `<div class="ok">Результат: ${(blob.size / 1048576).toFixed(1)} МБ</div><p>${savedMsg}</p>` +
       (info.private ? '' : `<div class="hint">Прямая ссылка (репозиторий публичный):<br><a href="https://raw.githubusercontent.com/${repo}/results/results/${stem}.zip" target="_blank">raw.githubusercontent.com/…/${stem}.zip</a></div>`);
 
     // чистим входной файл из репозитория
-    try {
+    if (inputSha) try {
       await gh(`/repos/${repo}/contents/input/${zipName}`, {
         method: 'DELETE', body: JSON.stringify({ message: 'cleanup ' + zipName, sha: inputSha, branch })
       });
