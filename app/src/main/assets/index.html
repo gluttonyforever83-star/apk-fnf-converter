@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>FNF Converter</title>
+<style>
+  :root { --bg:#000; --card:#111; --line:#2a2a2a; --red:#d71921; --txt:#fff; --dim:#8a8a8a; --ok:#3ddc84; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0; background:var(--bg); color:var(--txt); font-family:system-ui,sans-serif; padding:16px; padding-top:calc(16px + env(safe-area-inset-top,0px)); padding-bottom:calc(24px + env(safe-area-inset-bottom,0px)); }
+  h1 { font-size:20px; margin:4px 0 14px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:14px; margin-bottom:14px; }
+  label { display:block; font-size:13px; color:var(--dim); margin:10px 0 4px; }
+  input[type=text], input[type=password] { width:100%; padding:12px; background:#000; color:#fff; border:1px solid var(--line); border-radius:10px; font-size:15px; }
+  .drop { border:2px dashed #7a3a3a; border-radius:18px; padding:26px 10px; text-align:center; font-size:18px; cursor:pointer; }
+  .drop.has { border-color:var(--ok); }
+  .hint { font-size:13px; color:var(--dim); margin-top:8px; }
+  .row { display:flex; gap:8px; }
+  .chip { flex:1; padding:12px 6px; text-align:center; border:1px solid var(--line); border-radius:12px; background:#000; color:var(--dim); font-size:14px; }
+  .chip.on { border-color:var(--red); color:#fff; background:#2a0b0d; }
+  button.main { width:100%; padding:16px; background:var(--red); color:#fff; border:0; border-radius:14px; font-size:17px; font-weight:600; }
+  button.main:disabled { opacity:.45; }
+  button.sec { padding:10px 14px; background:#000; color:#fff; border:1px solid var(--line); border-radius:10px; font-size:14px; }
+  #log { font-family:ui-monospace,monospace; font-size:12.5px; white-space:pre-wrap; max-height:260px; overflow:auto; color:#ccc; }
+  .bar { height:8px; background:#222; border-radius:6px; overflow:hidden; margin:10px 0; }
+  .bar > div { height:100%; width:0; background:var(--red); transition:width .3s; }
+  a { color:#ff6b72; word-break:break-all; }
+  .err { color:#ff6b72; } .ok { color:var(--ok); }
+  details summary { cursor:pointer; font-size:14px; color:var(--dim); }
+  ol { padding-left:20px; font-size:13px; color:#bbb; line-height:1.5; }
+</style>
+</head>
+<body>
+<h1>🎵 FNF → V-Slice конвертер</h1>
+
+<div class="card">
+  <details id="setup">
+    <summary>⚙️ Настройки GitHub</summary>
+    <label>Репозиторий (владелец/имя)</label>
+    <input type="text" id="repo" placeholder="username/fnf-converter" autocapitalize="off" autocomplete="off">
+    <label>Токен GitHub (хранится только на телефоне)</label>
+    <input type="password" id="token" placeholder="github_pat_..." autocomplete="off">
+    <div class="hint">
+      <ol>
+        <li>Залей папку <b>fnf-converter</b> (из архива) в свой репозиторий на GitHub.</li>
+        <li>GitHub → Settings → Developer settings → Fine-grained tokens → Generate.</li>
+        <li>Доступ только к этому репозиторию. Права: <b>Contents: Read and write</b>, <b>Actions: Read and write</b>.</li>
+      </ol>
+    </div>
+    <button class="sec" id="saveCfg" style="margin-top:8px">Сохранить</button>
+  </details>
+</div>
+
+<div class="card">
+  <div class="drop" id="drop">📁 Выбрать ZIP с модом</div>
+  <input type="file" id="file" accept=".zip,application/zip" hidden>
+  <div class="hint" id="fileInfo">Файл не выбран</div>
+
+  <label>Профиль</label>
+  <div class="row" id="profiles">
+    <div class="chip on" data-p="potato">🥔 potato</div>
+    <div class="chip" data-p="mid">mid</div>
+    <div class="chip" data-p="beefy">beefy</div>
+  </div>
+  <div class="hint">potato — для телефонов с 2–3 ГБ ОЗУ</div>
+</div>
+
+<button class="main" id="go" disabled>Конвертировать</button>
+
+<div class="card" id="progress" style="display:none;margin-top:14px">
+  <div id="status">…</div>
+  <div class="bar"><div id="fill"></div></div>
+  <div id="log"></div>
+  <div id="result" style="margin-top:10px"></div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const API = 'https://api.github.com';
+let file = null, profile = 'potato';
+
+// ---------- настройки ----------
+const store = {
+  get: k => { try { return localStorage.getItem(k) || ''; } catch { return ''; } },
+  set: (k, v) => { try { localStorage.setItem(k, v); } catch {} }
+};
+$('repo').value = store.get('repo');
+$('token').value = store.get('token');
+if (!$('repo').value || !$('token').value) $('setup').open = true;
+$('saveCfg').onclick = () => {
+  store.set('repo', $('repo').value.trim());
+  store.set('token', $('token').value.trim());
+  $('setup').open = false; refresh();
+};
+
+// ---------- выбор файла ----------
+$('drop').onclick = () => $('file').click();
+$('file').onchange = e => {
+  file = e.target.files[0] || null;
+  if (file) {
+    $('drop').classList.add('has');
+    $('drop').textContent = '✅ ' + file.name;
+    $('fileInfo').textContent = (file.size / 1048576).toFixed(1) + ' МБ' + (file.size > 70 * 1048576 ? ' — очень много, лимит GitHub ~100 МБ' : '');
+  }
+  refresh();
+};
+$('profiles').onclick = e => {
+  const c = e.target.closest('.chip'); if (!c) return;
+  profile = c.dataset.p;
+  document.querySelectorAll('.chip').forEach(x => x.classList.toggle('on', x === c));
+};
+function refresh() { $('go').disabled = !(file && store.get('repo') && store.get('token')); }
+refresh();
+
+// ---------- вспомогательное ----------
+const log = m => { const l = $('log'); l.textContent += m + '\n'; l.scrollTop = l.scrollHeight; };
+const setStatus = (t, p) => { $('status').textContent = t; if (p != null) $('fill').style.width = p + '%'; };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+async function gh(path, opt = {}) {
+  const r = await fetch(API + path, {
+    ...opt,
+    headers: {
+      'Authorization': 'Bearer ' + store.get('token'),
+      'Accept': 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      ...(opt.headers || {})
+    }
+  });
+  if (!r.ok && !opt.allow) {
+    let msg = r.status + '';
+    try { msg += ' ' + (await r.json()).message; } catch {}
+    throw new Error(`GitHub ${path.split('?')[0]}: ${msg}`);
+  }
+  return r;
+}
+
+function toBase64(f) {
+  return new Promise((res, rej) => {
+    const fr = new FileReader();
+    fr.onload = () => res(fr.result.split(',')[1]);
+    fr.onerror = () => rej(new Error('Не удалось прочитать файл'));
+    fr.readAsDataURL(f);
+  });
+}
+
+// ---------- основной процесс ----------
+$('go').onclick = async () => {
+  const repo = store.get('repo');
+  $('go').disabled = true;
+  $('progress').style.display = 'block';
+  $('log').textContent = ''; $('result').innerHTML = '';
+  const stem = 'mod' + Date.now();
+  const zipName = stem + '.zip';
+  let inputSha = null, branch = 'main';
+
+  try {
+    setStatus('Проверяю репозиторий…', 3);
+    const info = await (await gh(`/repos/${repo}`)).json();
+    branch = info.default_branch;
+    log(`✓ репозиторий найден, ветка ${branch}`);
+
+    setStatus('Загружаю мод в GitHub…', 10);
+    const b64 = await toBase64(file);
+    const up = await (await gh(`/repos/${repo}/contents/input/${zipName}`, {
+      method: 'PUT',
+      body: JSON.stringify({ message: 'upload ' + zipName, content: b64, branch })
+    })).json();
+    inputSha = up.content.sha;
+    log(`✓ загружено (${(file.size / 1048576).toFixed(1)} МБ)`);
+
+    setStatus('Запускаю конвертацию…', 25);
+    const t0 = Date.now();
+    await gh(`/repos/${repo}/actions/workflows/convert.yml/dispatches`, {
+      method: 'POST',
+      body: JSON.stringify({ ref: branch, inputs: { zip_name: zipName, profile } })
+    });
+    log('✓ workflow запущен');
+
+    // ищем наш run по названию
+    setStatus('Жду запуск на сервере…', 30);
+    let run = null;
+    for (let i = 0; i < 40 && !run; i++) {
+      await sleep(4000);
+      const runs = await (await gh(`/repos/${repo}/actions/runs?event=workflow_dispatch&per_page=10`)).json();
+      run = (runs.workflow_runs || []).find(r => (r.display_title || r.name || '').includes(zipName));
+    }
+    if (!run) throw new Error('Не нашёл запущенный workflow. Проверь вкладку Actions в репозитории (там должен быть файл convert.yml).');
+    log('✓ найден запуск #' + run.run_number);
+
+    // ждём завершения
+    let p = 35;
+    while (run.status !== 'completed') {
+      setStatus(`Конвертация… (${Math.round((Date.now() - t0) / 1000)} с)`, Math.min(p += 1.5, 85));
+      await sleep(5000);
+      run = await (await gh(`/repos/${repo}/actions/runs/${run.id}`)).json();
+    }
+    if (run.conclusion !== 'success') {
+      throw new Error(`Конвертация упала (${run.conclusion}). Лог: ${run.html_url}`);
+    }
+    log('✓ конвертация завершена');
+
+    // скачиваем результат из ветки results
+    setStatus('Скачиваю результат…', 90);
+    const raw = { headers: { 'Accept': 'application/vnd.github.raw+json' } };
+    const rep = await gh(`/repos/${repo}/contents/results/${stem}.REPORT.md?ref=results`, { ...raw, allow: true });
+    if (rep.ok) log('\n' + await rep.text());
+    const zr = await gh(`/repos/${repo}/contents/results/${stem}.zip?ref=results`, raw);
+    const blob = await zr.blob();
+
+    const url = URL.createObjectURL(blob);
+    const name = (file.name.replace(/\.zip$/i, '') || 'mod') + '_vslice.zip';
+    const a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+
+    setStatus('Готово ✅', 100);
+    $('status').className = 'ok';
+    $('result').innerHTML =
+      `<div class="ok">Результат: ${(blob.size / 1048576).toFixed(1)} МБ</div>` +
+      `<div class="hint">Если скачивание не началось, нажми кнопку ниже.</div>` +
+      `<p><a href="${url}" download="${name}"><button class="sec">⬇️ Скачать ${name}</button></a></p>` +
+      (info.private ? '' : `<div class="hint">Прямая ссылка (репозиторий публичный):<br><a href="https://raw.githubusercontent.com/${repo}/results/results/${stem}.zip" target="_blank">raw.githubusercontent.com/…/${stem}.zip</a></div>`);
+
+    // чистим входной файл из репозитория
+    try {
+      await gh(`/repos/${repo}/contents/input/${zipName}`, {
+        method: 'DELETE', body: JSON.stringify({ message: 'cleanup ' + zipName, sha: inputSha, branch })
+      });
+    } catch {}
+  } catch (e) {
+    setStatus('Ошибка ❌', 100);
+    $('status').className = 'err';
+    log('\n' + e.message);
+  } finally {
+    $('go').disabled = false;
+    refresh();
+  }
+};
+</script>
+</body>
+</html>
